@@ -1,0 +1,78 @@
+name: Discord Notify
+
+on:
+  # 포크에서 올라온 PR에도 시크릿을 쓰기 위해 pull_request_target 사용 (PR 코드는 체크아웃하지 않음)
+  pull_request_target:
+    types: [opened, reopened, ready_for_review, closed]
+  discussion:
+    types: [created]
+
+permissions: {}
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    # 머지되지 않고 닫힌 PR은 알리지 않음
+    if: github.event_name != 'pull_request_target' || github.event.action != 'closed' || github.event.pull_request.merged == true
+    steps:
+      - name: Send Discord message
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          EVENT_NAME: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
+          REPO: ${{ github.repository }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_AVATAR: ${{ github.event.pull_request.user.avatar_url }}
+          PR_HEAD: ${{ github.event.pull_request.head.label }}
+          PR_BASE: ${{ github.event.pull_request.base.ref }}
+          PR_MERGED_BY: ${{ github.event.pull_request.merged_by.login }}
+          DC_TITLE: ${{ github.event.discussion.title }}
+          DC_URL: ${{ github.event.discussion.html_url }}
+          DC_AUTHOR: ${{ github.event.discussion.user.login }}
+          DC_AVATAR: ${{ github.event.discussion.user.avatar_url }}
+          DC_CATEGORY: ${{ github.event.discussion.category.name }}
+        run: |
+          if [ -z "$DISCORD_WEBHOOK_URL" ]; then
+            echo "DISCORD_WEBHOOK_URL secret is not set"; exit 1
+          fi
+
+          if [ "$EVENT_NAME" = "discussion" ]; then
+            payload=$(jq -n \
+              --arg title "💬 새 Discussion: $DC_TITLE" \
+              --arg url "$DC_URL" \
+              --arg author "$DC_AUTHOR" \
+              --arg avatar "$DC_AVATAR" \
+              --arg category "$DC_CATEGORY" \
+              --arg repo "$REPO" \
+              '{embeds: [{title: $title, url: $url, color: 5793266,
+                author: {name: $author, icon_url: $avatar},
+                fields: [{name: "카테고리", value: $category, inline: true}],
+                footer: {text: $repo}}]}')
+          else
+            case "$ACTION" in
+              closed)           label="✅ PR 머지됨";  color=10181046 ;;
+              reopened)         label="🔄 PR 다시 열림"; color=16776960 ;;
+              ready_for_review) label="👀 리뷰 요청";   color=3447003 ;;
+              *)                label="📝 새 PR";      color=3066993 ;;
+            esac
+            payload=$(jq -n \
+              --arg title "$label #$PR_NUMBER: $PR_TITLE" \
+              --arg url "$PR_URL" \
+              --arg author "$PR_AUTHOR" \
+              --arg avatar "$PR_AVATAR" \
+              --arg branch "$PR_HEAD → $PR_BASE" \
+              --arg merged_by "$PR_MERGED_BY" \
+              --arg repo "$REPO" \
+              --argjson color "$color" \
+              '{embeds: [{title: $title, url: $url, color: $color,
+                author: {name: $author, icon_url: $avatar},
+                fields: ([{name: "브랜치", value: $branch, inline: true}]
+                  + (if $merged_by != "" then [{name: "머지한 사람", value: $merged_by, inline: true}] else [] end)),
+                footer: {text: $repo}}]}')
+          fi
+
+          curl -sS --fail -X POST -H "Content-Type: application/json" \
+            -d "$payload" "$DISCORD_WEBHOOK_URL"
